@@ -1,0 +1,29 @@
+const cfg=window.HALGAN_CONFIG||{};
+const ready=!!(cfg.supabaseUrl&&cfg.supabaseAnonKey&&!cfg.supabaseUrl.includes("YOUR_")&&window.supabase);
+const client=ready?window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey):null;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function notice(msg,error=false){$("appNotice").textContent=msg;$("appNotice").classList.toggle("error",error)}
+function loginNotice(msg,error=false){$("loginNotice").textContent=msg;$("loginNotice").classList.toggle("error",error)}
+if(!ready){loginNotice("Setup required: create a Supabase project, run supabase.sql, then add your project URL and anon key to config.js.",true);$("loginForm").querySelector("button").disabled=true}
+document.querySelectorAll(".admin-tabs button").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll(".admin-tabs button").forEach(x=>x.classList.remove("active"));b.classList.add("active");document.querySelectorAll(".tab-panel").forEach(p=>p.classList.add("hidden"));$("tab-"+b.dataset.tab).classList.remove("hidden")}));
+$("loginForm").addEventListener("submit",async e=>{e.preventDefault();if(!client)return;const {error}=await client.auth.signInWithPassword({email:$("email").value,password:$("password").value});if(error){loginNotice(error.message,true);return}await checkSession()});
+$("logoutBtn").addEventListener("click",async()=>{await client.auth.signOut();$("dashboard").classList.add("hidden");$("loginPanel").classList.remove("hidden")});
+async function checkSession(){if(!client)return;const {data}=await client.auth.getSession();if(data.session){$("loginPanel").classList.add("hidden");$("dashboard").classList.remove("hidden");await refreshAll()}}
+async function upload(file){if(!file)return null;const ext=file.name.split(".").pop().toLowerCase();const path=`${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;const {error}=await client.storage.from("halgan-media").upload(path,file,{upsert:false});if(error)throw error;const {data}=client.storage.from("halgan-media").getPublicUrl(path);return data.publicUrl}
+async function list(table,element,render){const {data,error}=await client.from(table).select("*").order(table==="founders"?"display_order":"created_at",{ascending:table==="founders"});if(error)throw error;$(element).innerHTML=(data||[]).map(render).join("")||'<div class="empty-state">No entries yet.</div>'}
+function row(id,title,sub,edit,table){return `<div class="admin-row"><div class="avatar">H</div><div class="grow"><strong>${esc(title||"N/A")}</strong><small>${esc(sub||"N/A")}</small></div><button class="danger" data-delete="${esc(id)}" data-table="${table}">Delete</button></div>`}
+async function refreshAll(){
+ await list("founders","founderList",r=>row(r.id,r.name,r.position,"","founders"));
+ await list("jobs","jobsList",r=>row(r.id,r.title,r.location,"","jobs"));
+ await list("news","newsList",r=>row(r.id,r.title,r.created_at?.slice(0,10),"","news"));
+ await list("projects","projectsList",r=>row(r.id,r.title,r.published?"Published":"Draft","","projects"));
+ await list("gallery","galleryList",r=>row(r.id,r.caption||"Gallery photo",r.image_url,"","gallery"));
+ document.querySelectorAll("[data-delete]").forEach(b=>b.onclick=async()=>{if(!confirm("Delete this item?"))return;const {error}=await client.from(b.dataset.table).delete().eq("id",b.dataset.delete);if(error){notice(error.message,true);return}notice("Item deleted.");await refreshAll()});
+}
+$("founderForm").addEventListener("submit",async e=>{e.preventDefault();try{const id=$("founderId").value;const file=$("founderPhoto").files[0];const photo=await upload(file);const payload={name:$("founderName").value||"N/A",position:$("founderPosition").value||"N/A",display_order:Number($("founderOrder").value)||1,bio:$("founderBio").value};if(photo)payload.photo_url=photo;const q=id?client.from("founders").update(payload).eq("id",id):client.from("founders").insert(payload);const {error}=await q;if(error)throw error;$("founderForm").reset();$("founderId").value="";notice("Founder saved.");await refreshAll()}catch(err){notice(err.message,true)}});
+$("clearFounder").onclick=()=>$("founderForm").reset();
+async function saveContent(table,prefix,hasImage=false){const id=$(prefix+"Id").value;const payload={};if(prefix==="job"){payload.title=$(prefix+"Title").value;payload.location=$(prefix+"Location").value;payload.deadline=$(prefix+"Deadline").value||null;payload.application_link=$(prefix+"Link").value;payload.description=$(prefix+"Description").value;payload.published=$(prefix+"Published").checked}else{payload.title=$(prefix+"Title").value;payload.description=$(prefix+"Description").value;payload.published=$(prefix+"Published").checked}if(hasImage){const file=$(prefix+"Image").files[0];const url=await upload(file);if(url)payload.image_url=url}const q=id?client.from(table).update(payload).eq("id",id):client.from(table).insert(payload);const {error}=await q;if(error)throw error;$(prefix+"Form").reset();$(prefix+"Id").value="";notice("Saved successfully.");await refreshAll()}
+for(const [table,prefix,img] of [["jobs","job",false],["news","news",true],["projects","project",true]])$(prefix+"Form").addEventListener("submit",async e=>{e.preventDefault();try{await saveContent(table,prefix,img)}catch(err){notice(err.message,true)}});
+$("galleryForm").addEventListener("submit",async e=>{e.preventDefault();try{const url=await upload($("galleryImage").files[0]);const {error}=await client.from("gallery").insert({image_url:url,caption:$("galleryCaption").value});if(error)throw error;$("galleryForm").reset();notice("Photo uploaded.");await refreshAll()}catch(err){notice(err.message,true)}});
+if(client)client.auth.onAuthStateChange((_event,session)=>{if(session)checkSession()});checkSession();
